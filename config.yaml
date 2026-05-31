@@ -1,0 +1,32 @@
+# AI 周报配置文件（非敏感信息）
+# 敏感信息（邮箱、Token）请在 .env 文件中配置
+
+# 抓取目标关键词
+keywords:
+  - ai
+  - machine learning
+  - deep learning
+  - large language model
+  - llm
+  - generative ai
+  - agent
+  - transformer
+
+# 抓取的天数范围（7 = 一周）
+lookback_days: 7
+
+# 报告设置
+report:
+  max_github_projects: 15    # 每期最多展示的项目数
+  max_news_items: 10          # 每期最多展示的新闻数
+  language: zh                 # 报告语言
+
+# 定时发送（cron 表达式，每周期一早上 9:00）
+schedule:
+  cron: "0 9 * * 1"
+
+# 速率限制（秒）
+rate_limit:
+  min_interval: 2.5           # 请求最小间隔
+  max_retries: 3              # 最大重试次数
+  backoff_base: 2             # 退避指数基数

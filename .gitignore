@@ -1,0 +1,23 @@
+# 私人配置文件（邮箱密码、API Token 等）
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+
+# 缓存
+*.cache
+cache/
+
+# 系统文件
+.DS_Store
+Thumbs.db
