@@ -1,17 +1,19 @@
 """
 GitHub 热门 AI 项目抓取
-- GitHub Trending 页面解析（本周最热）
-- GitHub Search API 补充（AI/ML 关键词仓库）
+- GitHub Trending 页面（本周 star 增速最快的项目）
+- GitHub Search API（本周新创建的 AI/ML 高 star 仓库）
+两路合并，确保不错过新面孔和老项目的爆发式增长
 """
 import re
 import os
+import time
 from datetime import datetime, timedelta
 from typing import List
 from bs4 import BeautifulSoup
 from fetchers.base import BaseFetcher
 
 
-# AI/ML 相关的关键词过滤（用于 Trending 页面筛选）
+# AI/ML 相关的关键词过滤
 AI_KEYWORDS = [
     "ai", "llm", "gpt", "machine-learning", "deep-learning", "neural",
     "nlp", "transformer", "agent", "rag", "langchain", "pytorch",
@@ -23,100 +25,117 @@ AI_KEYWORDS = [
     "prompt", "copilot", "mcp", "a2a", "robot", "reinforcement",
 ]
 
-# AI 编程语言（Trending 页面按语言筛选时关注这些）
-AI_LANGUAGES = ["python", "jupyter-notebook", "rust", "typescript", "go"]
+TRENDING_LANGUAGES = ["", "python", "jupyter-notebook", "typescript"]
 
 
 def is_ai_related(name: str, description: str) -> bool:
-    """判断项目是否与 AI 相关"""
     text = f"{name} {description}".lower()
     return any(kw in text for kw in AI_KEYWORDS)
 
 
+def _parse_int(text: str) -> int:
+    """解析字符串中的数字，如 '13,948 stars this week' -> 13948"""
+    text = text.replace(",", "")
+    m = re.search(r"(\d+)", text)
+    return int(m.group(1)) if m else 0
+
+
 class GitHubTrendingFetcher:
-    """抓取 GitHub 上 AI 相关热门项目"""
 
     def __init__(self, fetcher: BaseFetcher):
         self.fetcher = fetcher
         self.github_token = os.getenv("GITHUB_TOKEN", "")
 
     def fetch(self, max_items: int = 15) -> List[dict]:
-        """抓取本周 AI 热门项目，合并 Trending + Search 结果"""
-        results = []
+        all_results = []
 
-        # 方法 1：GitHub Trending 页面
-        print("📡 抓取 GitHub Trending 页面...")
-        trending = self._fetch_trending_page()
-        results.extend(trending)
-        print(f"  ✓ Trending 页面获取到 {len(trending)} 个 AI 项目")
+        print("📡 抓取 GitHub Trending（本周 star 增速榜）...")
+        trending = self._fetch_trending()
+        all_results.extend(trending)
+        print(f"  ✓ Trending 获取到 {len(trending)} 个项目")
 
-        # 间隔一下，避免触发限制
-        import time
         time.sleep(0.5)
 
-        # 方法 2：GitHub Search API
-        print("📡 搜索 GitHub 仓库 API...")
-        search = self._fetch_search_api()
-        results.extend(search)
-        print(f"  ✓ 搜索 API 获取到 {len(search)} 个 AI 项目")
+        print("📡 搜索本周新创建的 AI 仓库...")
+        new_repos = self._fetch_new_repos()
+        all_results.extend(new_repos)
+        print(f"  ✓ 新仓库搜索获取到 {len(new_repos)} 个项目")
 
-        # 去重 + 排序 + 截取
-        results = self._deduplicate(results)
-        results.sort(key=lambda x: x.get("stars", 0), reverse=True)
+        results = self._deduplicate(all_results)
+        results.sort(key=lambda x: (x.get("weekly_stars", 0), x.get("stars", 0)), reverse=True)
+
         return results[:max_items]
 
-    def _fetch_trending_page(self) -> List[dict]:
-        """从 GitHub Trending 页面抓取"""
+    def _fetch_trending(self) -> List[dict]:
+        """抓取 GitHub Trending 页面"""
         items = []
-        languages_to_check = AI_LANGUAGES
 
-        for lang in languages_to_check:
+        for lang in TRENDING_LANGUAGES:
             try:
-                url = f"https://github.com/trending/{lang}?since=weekly"
+                url = f"https://github.com/trending/{lang}?since=weekly" if lang else \
+                      "https://github.com/trending?since=weekly"
                 resp = self.fetcher.get(url)
                 soup = BeautifulSoup(resp.text, "lxml")
 
-                repos = soup.find_all("article", class_="Box-row")
-                for repo in repos:
-                    h2 = repo.find("h2", class_="h3")
-                    if not h2:
-                        continue
-                    name_link = h2.find("a")
-                    if not name_link:
-                        continue
-                    full_name = name_link.get("href", "").strip("/")
+                articles = soup.select("article.Box-row")
+                if not articles:
+                    articles = soup.find_all("article")
 
-                    desc_tag = repo.find("p", class_="col-9")
-                    description = desc_tag.text.strip() if desc_tag else ""
+                for repo in articles:
+                    # --- 项目名 ---
+                    name_el = repo.select_one("h2 a")
+                    if not name_el:
+                        continue
+                    full_name = name_el.get("href", "").strip("/")
+                    if not full_name or "/" not in full_name:
+                        continue
+                    # 清理空白和引号
+                    full_name = re.sub(r'[\s"\']+', "", full_name.replace("\n", ""))
 
-                    # 只收集 AI 相关的
+                    # --- 描述 ---
+                    desc_el = repo.select_one("p.col-9")
+                    description = desc_el.text.strip() if desc_el else ""
+
                     if not is_ai_related(full_name, description):
                         continue
 
-                    # 星数
-                    stars_tag = repo.find("span", class_="d-inline-block float-sm-right")
-                    stars_text = stars_tag.text.strip() if stars_tag else "0"
-                    stars = self._parse_stars(stars_text)
+                    # --- 本周星数 ---
+                    weekly_stars = 0
+                    ws_el = repo.select_one("span.d-inline-block.float-sm-right")
+                    if ws_el:
+                        weekly_stars = _parse_int(ws_el.text)
 
-                    # 语言
-                    lang_tag = repo.find("span", itemprop="programmingLanguage")
-                    language = lang_tag.text.strip() if lang_tag else ""
+                    # --- 总星数 ---
+                    total_stars = 0
+                    for a in repo.select("a.Link--muted"):
+                        text = a.text.strip()
+                        if re.match(r"^[\d,]+$", text):
+                            total_stars = _parse_int(text)
+                            break
+
+                    # --- 语言 ---
+                    lang_el = repo.select_one("[itemprop='programmingLanguage']")
+                    language = lang_el.text.strip() if lang_el else ""
 
                     items.append({
                         "name": full_name,
                         "url": f"https://github.com/{full_name}",
                         "description": description,
-                        "stars": stars,
+                        "weekly_stars": weekly_stars,
+                        "stars": total_stars,
                         "language": language,
                         "source": "github_trending",
                     })
+
+                time.sleep(1)
+
             except Exception as e:
-                print(f"  ⚠ Trending/{lang} 抓取失败: {e}")
+                print(f"  ⚠ Trending/{lang or 'all'} 抓取失败: {e}")
 
         return items
 
-    def _fetch_search_api(self) -> List[dict]:
-        """从 GitHub Search API 搜索近一周的 AI 仓库"""
+    def _fetch_new_repos(self) -> List[dict]:
+        """搜索本周新创建的 AI 仓库"""
         items = []
         since = (datetime.utcnow() - timedelta(days=7)).strftime("%Y-%m-%d")
 
@@ -124,50 +143,49 @@ class GitHubTrendingFetcher:
         if self.github_token:
             headers["Authorization"] = f"token {self.github_token}"
 
-        # 按星数排序搜索
-        params = {
-            "q": f"ai OR machine-learning OR llm OR deep-learning created:>={since}",
-            "sort": "stars",
-            "order": "desc",
-            "per_page": 30,
-        }
+        queries = [
+            f"ai created:>={since}",
+            f"llm created:>={since}",
+            f"machine-learning created:>={since}",
+        ]
 
-        try:
-            data = self.fetcher.get_json(
-                "https://api.github.com/search/repositories",
-                params=params,
-                headers=headers,
-                use_cache=False  # 搜索 API 结果不缓存，每次获取最新
-            )
-            for repo in data.get("items", []):
-                items.append({
-                    "name": repo["full_name"],
-                    "url": repo["html_url"],
-                    "description": repo.get("description", ""),
-                    "stars": repo.get("stargazers_count", 0),
-                    "language": repo.get("language", ""),
-                    "source": "github_search",
-                })
-        except Exception as e:
-            print(f"  ⚠ 搜索 API 失败: {e}")
+        for q in queries:
+            try:
+                params = {"q": q, "sort": "stars", "order": "desc", "per_page": 10}
+                data = self.fetcher.get_json(
+                    "https://api.github.com/search/repositories",
+                    params=params, headers=headers, use_cache=False,
+                )
+                for repo in data.get("items", []):
+                    items.append({
+                        "name": repo["full_name"],
+                        "url": repo["html_url"],
+                        "description": repo.get("description") or "",
+                        "stars": repo.get("stargazers_count", 0),
+                        "weekly_stars": 0,
+                        "language": repo.get("language", ""),
+                        "source": "github_search",
+                        "created": repo.get("created_at", ""),
+                    })
+                time.sleep(0.5)
+            except Exception as e:
+                print(f"  ⚠ 搜索 '{q}' 失败: {e}")
 
         return items
 
-    def _parse_stars(self, text: str) -> int:
-        """解析星数字符串，如 '1,234 stars this week' -> 1234"""
-        text = text.replace(",", "")
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else 0
-
     def _deduplicate(self, items: List[dict]) -> List[dict]:
-        """按项目名去重，保留信息更完整的条目"""
-        seen = {}
+        merged = {}
         for item in items:
-            name = item["name"].lower()
-            if name in seen:
-                # 保留有描述的
-                if item.get("description") and not seen[name].get("description"):
-                    seen[name] = item
+            key = item["name"].lower()
+            if key in merged:
+                existing = merged[key]
+                existing["weekly_stars"] = max(existing.get("weekly_stars", 0),
+                                               item.get("weekly_stars", 0))
+                existing["stars"] = max(existing.get("stars", 0),
+                                        item.get("stars", 0))
+                if item.get("description") and not existing.get("description"):
+                    existing["description"] = item["description"]
+                existing["source"] = "trending+search"
             else:
-                seen[name] = item
-        return list(seen.values())
+                merged[key] = item
+        return list(merged.values())

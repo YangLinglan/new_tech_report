@@ -92,12 +92,19 @@ def _build_github_section(projects: List[dict]) -> str:
     rows = ""
     for i, proj in enumerate(projects):
         stars = proj.get("stars", 0)
+        weekly_stars = proj.get("weekly_stars", 0)
         lang = proj.get("language", "")
         icon = _lang_icon(lang)
-        desc = proj.get("description", "") or "（无描述）"
+        desc = proj.get("description_cn") or proj.get("description", "")
+        if not desc:
+            desc = "（该项目暂无描述）"
 
-        # 数字后缀
-        star_text = f"{stars:,}" if stars > 0 else "NEW"
+        # 星数标签：总星数 + 本周新增
+        badges = ""
+        if stars > 0:
+            badges += f'<span style="background:#f0f0f0;color:#333;font-size:11px;padding:2px 8px;border-radius:10px;">⭐ {stars:,}</span> '
+        if weekly_stars > 0:
+            badges += f'<span style="background:#fff3cd;color:#856404;font-size:11px;padding:2px 8px;border-radius:10px;">📈 本周 +{weekly_stars:,}</span>'
 
         rows += f"""
 <tr>
@@ -105,9 +112,7 @@ def _build_github_section(projects: List[dict]) -> str:
     <a href="{proj['url']}" style="font-size:15px;font-weight:600;color:#1a73e8;text-decoration:none;">
       {icon} {proj['name']}
     </a>
-    <span style="background:#f0f0f0;color:#666;font-size:11px;padding:2px 8px;border-radius:10px;margin-left:6px;">
-      ⭐ {star_text}
-    </span>
+    <span style="margin-left:6px;">{badges}</span>
     <br>
     <span style="color:#555;font-size:13px;">{desc}</span>
     <span style="color:#999;font-size:11px;margin-left:8px;">{lang}</span>
@@ -154,7 +159,7 @@ def _build_news_section(news: List[dict]) -> str:
 <tr>
   <td style="padding:12px 0;border-bottom:{'none' if i == len(news)-1 else '1px solid #f0f0f0'};">
     <a href="{item['url']}" style="font-size:14px;font-weight:600;color:#1a73e8;text-decoration:none;">
-      {item['title']}
+      {item.get('title_cn', item['title'])}
     </a>
     <br>
     <span style="color:#999;font-size:12px;">[{source}] {meta}</span>

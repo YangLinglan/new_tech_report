@@ -1,34 +1,39 @@
 #!/usr/bin/env python3
 """
-AI 周报主入口 — 每周自动抓取 AI 新技术动态并发送邮件
+AI 周报 — 抓取过去一周 AI 领域新技术动态，翻译为中文并发送到邮箱
+
 用法:
-    python main.py --once      # 手动运行一次
-    python main.py --test      # 测试邮箱配置
-    python main.py --daemon    # 守护进程模式，每周一定时发送
-    python main.py --week      # 立即运行并发送本周报告
+    python main.py              # 抓取过去一周的数据，生成报告并发送
+    python main.py --test       # 测试邮箱配置
+    python main.py --days 14    # 抓取过去 14 天
 
 依赖: pip install -r requirements.txt
-配置: 复制 .env.example 为 .env 并填写邮箱和代理信息
+配置: 复制 .env.example 为 .env 并填写邮箱信息
 """
 import os
 import sys
 import argparse
-import time
 from pathlib import Path
 
-# 加载 .env 文件
+# Windows 下强制 UTF-8 输出
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from dotenv import load_dotenv
 load_dotenv()
 
-# 加载 config.yaml
 import yaml
 CONFIG_PATH = Path(__file__).parent / "config.yaml"
 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
     config = yaml.safe_load(f)
 
 
-def run_report():
-    """执行一次完整的周报抓取与发送流程"""
+def run_report(days: int = None):
+    """执行周报抓取、翻译、发送"""
     from utils.rate_limiter import RateLimiter
     from fetchers.base import BaseFetcher
     from fetchers.github_trending import GitHubTrendingFetcher
@@ -39,7 +44,10 @@ def run_report():
     rate_cfg = config.get("rate_limit", {})
     report_cfg = config.get("report", {})
 
-    # 初始化
+    lookback = days or config.get("lookback_days", 7)
+    max_gh = report_cfg.get("max_github_projects", 15)
+    max_news = report_cfg.get("max_news_items", 10)
+
     limiter = RateLimiter(
         min_interval=rate_cfg.get("min_interval", 2.5),
         max_retries=rate_cfg.get("max_retries", 3),
@@ -47,33 +55,41 @@ def run_report():
     )
     fetcher = BaseFetcher(limiter)
 
-    lookback = config.get("lookback_days", 7)
-    max_gh = report_cfg.get("max_github_projects", 15)
-    max_news = report_cfg.get("max_news_items", 10)
-
-    # ========== 步骤 1: 抓取 GitHub 热门项目 ==========
+    # ===== 步骤 1: GitHub =====
     print("=" * 60)
-    print("  📡 步骤 1/3: 抓取 GitHub 热门 AI 项目")
+    print(f"  🔥 步骤 1/4: 抓取 GitHub 热门 AI 项目")
     print("=" * 60)
     gh_fetcher = GitHubTrendingFetcher(fetcher)
     github_projects = gh_fetcher.fetch(max_items=max_gh)
-    print(f"  🎯 最终筛选出 {len(github_projects)} 个 GitHub 项目\n")
+    print(f"  🎯 最终筛选出 {len(github_projects)} 个项目\n")
 
-    # ========== 步骤 2: 抓取 AI 新闻 ==========
+    # ===== 步骤 2: 新闻 =====
     print("=" * 60)
-    print("  📡 步骤 2/3: 抓取 AI 新闻与讨论")
+    print(f"  📰 步骤 2/4: 抓取 AI 新闻与讨论")
     print("=" * 60)
     news_fetcher = AINewsFetcher(fetcher, lookback_days=lookback)
     news_items = news_fetcher.fetch(max_items=max_news)
-    print(f"  🎯 最终筛选出 {len(news_items)} 条 AI 新闻\n")
+    print(f"  🎯 最终筛选出 {len(news_items)} 条新闻\n")
 
     if not github_projects and not news_items:
         print("❌ 没有获取到任何数据，请检查网络连接或代理设置")
         return
 
-    # ========== 步骤 3: 生成报告并发送 ==========
+    # ===== 步骤 3: 翻译 =====
     print("=" * 60)
-    print("  📧 步骤 3/3: 生成报告并发送邮件")
+    print(f"  🌐 步骤 3/4: 翻译为中文")
+    print("=" * 60)
+    try:
+        from utils.translator import translate_github_projects, translate_news_items
+        github_projects = translate_github_projects(github_projects)
+        news_items = translate_news_items(news_items)
+        print(f"  ✅ 翻译完成\n")
+    except Exception as e:
+        print(f"  ⚠ 翻译失败，将使用原文: {e}\n")
+
+    # ===== 步骤 4: 发送 =====
+    print("=" * 60)
+    print(f"  📧 步骤 4/4: 生成报告并发送邮件")
     print("=" * 60)
     html = build_report(github_projects, news_items)
 
@@ -95,7 +111,7 @@ def run_test_email():
 
     if not sender_email or not password:
         print("❌ 请先在 .env 文件中配置 EMAIL_SENDER 和 EMAIL_PASSWORD")
-        print("   复制 .env.example → .env 并填写你的 Outlook 邮箱信息")
+        print("   复制 .env.example → .env 并填写你的邮箱信息")
         return
 
     print(f"  发件人: {sender_email}")
@@ -103,60 +119,20 @@ def run_test_email():
     send_test_email(sender_email, password, receiver)
 
 
-def run_daemon():
-    """守护进程模式 — 每周定时执行"""
-    import schedule
-
-    cron = config.get("schedule", {}).get("cron", "0 9 * * 1")
-    # schedule 库的 cron 格式: day_of_week 用 0-6, 0=sunday
-    # 用户配置的 cron "0 9 * * 1" 表示周一 9 点
-    # schedule 使用 schedule.every().monday.at("09:00")
-
-    print("🕐 启动守护进程模式")
-    print(f"   将在每周一 09:00 自动执行 AI 周报抓取与发送")
-    print(f"   按 Ctrl+C 退出")
-    print()
-
-    schedule.every().monday.at("09:00").do(run_report)
-
-    # 启动时先询问是否立即执行一次
-    print("💡 提示: 按 Ctrl+C 退出守护模式")
-    print("   如需立即发送本周报告，请保持终端运行（将在周一自动执行）\n")
-
-    while True:
-        schedule.run_pending()
-        time.sleep(60)
-
-
 def main():
     parser = argparse.ArgumentParser(
-        description="AI 周报助手 — 每周自动推送 AI 新技术动态到邮箱",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-示例:
-  python main.py --once      手动运行一次完整流程
-  python main.py --test      测试邮箱配置是否正确
-  python main.py --daemon    启动守护进程（每周一 9:00 自动发送）
-  python main.py --week      同 --once，立即生成并发送本周报告
-        """,
+        description="AI 周报 — 抓取过去一周 AI 领域新技术动态，翻译为中文并发送到邮箱",
     )
-    parser.add_argument("--once", "-o", action="store_true", help="手动运行一次完整流程")
-    parser.add_argument("--week", "-w", action="store_true", help="同 --once，立即发送本周报告")
-    parser.add_argument("--test", "-t", action="store_true", help="测试邮箱配置")
-    parser.add_argument("--daemon", "-d", action="store_true", help="守护进程模式，每周一定时发送")
+    parser.add_argument("--test", "-t", action="store_true", help="测试邮箱配置是否正确")
+    parser.add_argument("--days", "-d", type=int, default=None,
+                        help=f"回溯天数（默认 {config.get('lookback_days', 7)} 天）")
 
     args = parser.parse_args()
 
     if args.test:
         run_test_email()
-    elif args.daemon:
-        run_daemon()
-    elif args.once or args.week:
-        run_report()
     else:
-        # 默认：运行一次
-        print("💡 未指定参数，默认运行一次完整流程\n")
-        run_report()
+        run_report(days=args.days)
 
 
 if __name__ == "__main__":

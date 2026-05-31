@@ -21,10 +21,6 @@ report:
   max_news_items: 10          # 每期最多展示的新闻数
   language: zh                 # 报告语言
 
-# 定时发送（cron 表达式，每周期一早上 9:00）
-schedule:
-  cron: "0 9 * * 1"
-
 # 速率限制（秒）
 rate_limit:
   min_interval: 2.5           # 请求最小间隔
